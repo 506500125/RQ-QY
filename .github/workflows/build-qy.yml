@@ -1,0 +1,77 @@
+name: 编译奇影未签名IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'App/**'
+      - 'Resources/**'
+      - 'project.yml'
+      - '.github/workflows/build-qy.yml'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4.2.2
+
+      - name: 安装 XcodeGen
+        run: brew install xcodegen
+
+      - name: 生成工程
+        run: xcodegen generate
+
+      - name: 编译 iPhone 版（未签名）
+        run: |
+          xcodebuild -project QiYing.xcodeproj -scheme QiYing \
+            -sdk iphoneos -configuration Release \
+            -derivedDataPath build-ios \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            build
+          mkdir -p Payload
+          cp -R build-ios/Build/Products/Release-iphoneos/QiYing.app Payload/
+          zip -qry QiYing-iPhone-unsigned.ipa Payload
+          rm -rf Payload
+          ls -lh QiYing-iPhone-unsigned.ipa
+          unzip -l QiYing-iPhone-unsigned.ipa | head -30
+
+      - name: 编译 Apple TV 版（未签名）
+        run: |
+          xcodebuild -project QiYing.xcodeproj -scheme QiYing \
+            -sdk appletvos -configuration Release \
+            -derivedDataPath build-tvos \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            build
+          mkdir -p Payload
+          cp -R build-tvos/Build/Products/Release-appletvos/QiYing.app Payload/
+          zip -qry QiYing-AppleTV-unsigned.ipa Payload
+          rm -rf Payload
+          ls -lh QiYing-AppleTV-unsigned.ipa
+          unzip -l QiYing-AppleTV-unsigned.ipa | head -30
+
+      - name: 上传 IPA（Actions 附件）
+        uses: actions/upload-artifact@v4.6.2
+        with:
+          name: QiYing-IPA
+          path: |
+            QiYing-iPhone-unsigned.ipa
+            QiYing-AppleTV-unsigned.ipa
+
+      - name: 发布到 Releases（方便下载）
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="build-${{ github.run_number }}"
+          gh release create "$TAG" \
+            QiYing-iPhone-unsigned.ipa QiYing-AppleTV-unsigned.ipa \
+            --title "奇影第一版（未签名 IPA）$TAG" \
+            --notes "未签名 IPA：iPhone 版用 Sideloadly/AltStore、Apple TV 版用 atvloadly，拿免费 Apple ID（建议专用小号）自己签名装机，7 天自动续签。软件为空壳，不内置任何源，源地址在软件设置里自己导入。装机步骤见仓库 docs/装机说明.md。真机未验证。" \
+            || gh release upload "$TAG" QiYing-iPhone-unsigned.ipa QiYing-AppleTV-unsigned.ipa --clobber
