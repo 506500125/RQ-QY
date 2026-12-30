@@ -23,6 +23,7 @@ struct CardGrid: View {
                         CardCell(card: card)
                     }
                     .buttonStyle(.plain)
+                    #if os(iOS)
                     .contextMenu {
                         Button {
                             posterCard = card
@@ -30,6 +31,8 @@ struct CardGrid: View {
                             Label("全屏看海报", systemImage: "photo")
                         }
                     }
+                    #endif
+                    // tvOS：海报墙长按菜单二期再做，详情页点海报全屏入口保留
                     .onAppear {
                         if card.id == cards.last?.id { onReachEnd?() }
                     }
@@ -206,7 +209,7 @@ struct CardDetailView: View {
     @State private var playing: PlayTarget?
     @State private var showPoster = false
 
-    struct PlayTarget: Identifiable {
+    struct PlayTarget: Identifiable, Hashable {
         var id = UUID()
         var title: String
         var info: PlayInfo

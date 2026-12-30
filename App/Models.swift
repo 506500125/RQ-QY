@@ -53,7 +53,7 @@ struct TrackGroup: Identifiable, Hashable {
     var tracks: [Track]
 }
 
-struct PlayInfo {
+struct PlayInfo: Hashable {
     var urls: [String] = []
     var headers: [String: String] = [:]
 }

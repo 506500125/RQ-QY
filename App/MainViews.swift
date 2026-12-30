@@ -135,7 +135,9 @@ struct SearchView: View {
         VStack(spacing: 0) {
             HStack {
                 TextField("输入片名，聚合所有源搜索", text: $keyword)
+                    #if os(iOS)
                     .textFieldStyle(.roundedBorder)
+                    #endif
                     .onSubmit { Task { await search() } }
                 Button("搜索") { Task { await search() } }
                     .buttonStyle(.borderedProminent)
