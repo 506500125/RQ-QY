@@ -1,9 +1,5 @@
 import SwiftUI
-#if os(iOS)
 import UIKit
-#else
-import AppKit
-#endif
 
 // 轻量图片缓存：内存 NSCache + URLSession 自带磁盘缓存，不引第三方库
 final class ImageCache {
@@ -48,11 +44,7 @@ struct CachedImage: View {
         }
         .task(id: urlString) {
             guard !urlString.isEmpty, let data = await ImageCache.shared.data(for: urlString) else { return }
-            #if os(iOS)
             if let ui = UIImage(data: data) { image = Image(uiImage: ui) }
-            #else
-            if let ns = NSImage(data: data) { image = Image(nsImage: ns) }
-            #endif
         }
     }
 }

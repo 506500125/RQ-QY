@@ -130,8 +130,12 @@ struct PlayerScreen: View {
                 Spacer()
             }
             if duration > 0 {
+                #if os(iOS)
                 Slider(value: Binding(get: { current }, set: { seek(to: $0) }),
                        in: 0...max(duration, 1))
+                #else
+                ProgressView(value: current, total: max(duration, 1))
+                #endif
             }
         }
         .foregroundColor(.white)
