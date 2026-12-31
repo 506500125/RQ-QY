@@ -1,16 +1,25 @@
 import Foundation
 
+struct ImportDetail: Identifiable {
+    var id = UUID()
+    var name: String
+    var kindName: String
+    var ok: Bool
+    var reason: String = ""
+}
+
 struct ImportResult {
     var sources: [ImportedSource] = []
     var warehouses: [Warehouse] = []
     var message: String = ""
+    var details: [ImportDetail] = []
 }
 
 // 导入任意地址：自动识别 多仓txt / TVBox配置json / XPTV订阅json / CMS接口 / 直播m3u
 enum Importer {
     static func importURL(_ urlString: String, group: String = "") async throws -> ImportResult {
         let url = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
-        let text = try await Net.getText(url)
+        let text = try await Net.getText(url, timeout: 20)
         return parse(text: text, url: url, group: group)
     }
 
@@ -19,9 +28,10 @@ enum Importer {
 
         // 直播 m3u
         if trimmed.hasPrefix("#EXTM3U") {
-            return ImportResult(sources: [ImportedSource(name: group.isEmpty ? "直播源" : group,
-                                                         kind: .live, url: url, group: group)],
-                                message: "识别为直播源")
+            let name = group.isEmpty ? "直播源" : group
+            return ImportResult(sources: [ImportedSource(name: name, kind: .live, url: url, group: group)],
+                                message: "识别为直播源",
+                                details: [ImportDetail(name: name, kindName: "直播", ok: true)])
         }
 
         // JSON：TVBox 配置 / XPTV 订阅（都有 sites 数组）
@@ -40,14 +50,16 @@ enum Importer {
             for line in warehouseLines {
                 let (name, addr) = splitWarehouseLine(line)
                 result.warehouses.append(Warehouse(name: name, url: addr))
+                result.details.append(ImportDetail(name: name, kindName: "仓库", ok: true, reason: "已登记，自动展开"))
             }
             return result
         }
 
         // 兜底：当作 CMS 接口
-        return ImportResult(sources: [ImportedSource(name: group.isEmpty ? "CMS源" : group,
-                                                     kind: .cms, url: url, group: group)],
-                            message: "识别为 CMS 接口源")
+        let name = group.isEmpty ? "CMS源" : group
+        return ImportResult(sources: [ImportedSource(name: name, kind: .cms, url: url, group: group)],
+                            message: "识别为 CMS 接口源",
+                            details: [ImportDetail(name: name, kindName: "CMS", ok: true, reason: "按 CMS 接口导入，打开源时验证")])
     }
 
     static func splitWarehouseLine(_ line: String) -> (String, String) {
@@ -73,27 +85,34 @@ enum Importer {
                 // CMS 接口（type0 XML / type1 JSON）
                 if api.hasPrefix("http") {
                     result.sources.append(ImportedSource(name: name, kind: .cms, url: api, group: group))
+                    result.details.append(ImportDetail(name: name, kindName: "CMS", ok: true))
                     usable += 1
+                } else {
+                    result.details.append(ImportDetail(name: name, kindName: "CMS", ok: false, reason: "接口地址不正确"))
                 }
             case 3:
                 if ext.hasSuffix(".js") && ext.hasPrefix("http") {
                     // XPTV / JS 型源
                     result.sources.append(ImportedSource(name: name, kind: .xptvJS, url: ext, group: group))
+                    result.details.append(ImportDetail(name: name, kindName: "JS源", ok: true))
                     usable += 1
                 } else if api.hasSuffix(".js") && api.hasPrefix("http") {
                     result.sources.append(ImportedSource(name: name, kind: .xptvJS, url: api, group: group))
+                    result.details.append(ImportDetail(name: name, kindName: "JS源", ok: true))
                     usable += 1
                 } else {
                     // Java 爬虫 jar（csp_），苹果系统跑不了，标灰
                     result.sources.append(ImportedSource(
                         name: name, kind: .unsupported, url: api, group: group,
                         unsupportedReason: "Java 爬虫源，苹果系统跑不了"))
+                    result.details.append(ImportDetail(name: name, kindName: "Java源", ok: false, reason: "Java 爬虫源，苹果系统跑不了"))
                     grey += 1
                 }
             default:
                 result.sources.append(ImportedSource(
                     name: name, kind: .unsupported, url: api, group: group,
                     unsupportedReason: "不支持的源类型 type=\(type)"))
+                result.details.append(ImportDetail(name: name, kindName: "未知", ok: false, reason: "不支持的源类型 type=\(type)"))
                 grey += 1
             }
         }
@@ -104,6 +123,7 @@ enum Importer {
                 let url = "\(live["url"] ?? "")"
                 if url.hasPrefix("http") {
                     result.sources.append(ImportedSource(name: name, kind: .live, url: url, group: group))
+                    result.details.append(ImportDetail(name: name, kindName: "直播", ok: true))
                     usable += 1
                 }
             }
@@ -122,6 +142,9 @@ enum Importer {
             for sub in result.warehouses {
                 if let subResult = try? await importURL(sub.url, group: sub.name) {
                     expanded.sources.append(contentsOf: subResult.sources)
+                    expanded.details.append(contentsOf: subResult.details)
+                } else {
+                    expanded.details.append(ImportDetail(name: sub.name, kindName: "仓库", ok: false, reason: "仓库地址打不开"))
                 }
             }
             expanded.message = "多仓展开：\(result.warehouses.count) 个仓库，源 \(expanded.sources.count) 个"

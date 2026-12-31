@@ -19,7 +19,7 @@ final class ImageCache {
         req.setValue(Net.ua, forHTTPHeaderField: "User-Agent")
         req.cachePolicy = .returnCacheDataElseLoad
         guard let (data, resp) = try? await URLSession.shared.data(for: req),
-              (resp as? HTTPURLResponse)?.statusCode ?? 200 < 400,
+              ((resp as? HTTPURLResponse)?.statusCode ?? 200) < 400,
               !data.isEmpty else { return nil }
         cache.setObject(data as NSData, forKey: key, cost: data.count)
         return data
@@ -58,6 +58,7 @@ struct PosterViewer: View {
     @State private var lastScale: CGFloat = 1
     @State private var offset: CGSize = .zero
     @State private var loaded = false
+    @FocusState private var closeFocused: Bool
 
     var body: some View {
         ZStack {
@@ -77,6 +78,7 @@ struct PosterViewer: View {
                             .font(.title2).foregroundColor(.white.opacity(0.85))
                     }
                     .buttonStyle(.plain)
+                    .focused($closeFocused)
                 }
                 .padding()
                 Spacer()
@@ -89,6 +91,10 @@ struct PosterViewer: View {
                 #endif
             }
         }
+        #if os(tvOS)
+        .onExitCommand { dismiss() }
+        .onAppear { closeFocused = true }
+        #endif
         #if os(iOS)
         .gesture(
             MagnificationGesture()

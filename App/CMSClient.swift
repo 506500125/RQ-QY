@@ -13,7 +13,7 @@ struct CMSClient {
     }
 
     private func fetchJSON(_ params: [String: String]) async throws -> [String: Any] {
-        let text = try await Net.getText(apiURL(params))
+        let text = try await Net.getText(apiURL(params), timeout: 15)
         if let obj = JSONHelper.parse(text) as? [String: Any] { return obj }
         // 有些站返回 XML（type0），走简易 XML 解析
         return CMSXML.parse(text)

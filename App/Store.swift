@@ -9,6 +9,7 @@ final class Store: ObservableObject {
     @Published var history: [SavedItem] = []
     // 续播位置：key = 卡片id|集名，value = 秒
     private var resumePositions: [String: Double] = [:]
+    private var resumeDurations: [String: Double] = [:]
 
     private var dir: URL {
         let base = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -21,6 +22,7 @@ final class Store: ObservableObject {
         favorites = load("favorites.json") ?? []
         history = load("history.json") ?? []
         resumePositions = load("resume.json") ?? [:]
+        resumeDurations = load("resume-durations.json") ?? [:]
     }
 
     private func load<T: Decodable>(_ name: String) -> T? {
@@ -97,10 +99,29 @@ final class Store: ObservableObject {
         // 看完（剩不到 30 秒或进度过 95%）就清掉，下次从头
         if duration > 0 && (duration - seconds < 30 || seconds / duration > 0.95) {
             resumePositions.removeValue(forKey: key)
+            resumeDurations.removeValue(forKey: key)
         } else if seconds > 10 {
             resumePositions[key] = seconds
+            if duration > 0 { resumeDurations[key] = duration }
         }
         save(resumePositions, "resume.json")
+        save(resumeDurations, "resume-durations.json")
+    }
+
+    // 继续观看进度文字：集名 + 已看到时间
+    func progressText(for item: SavedItem) -> String {
+        let seconds = resumePosition(cardID: item.id, trackName: item.lastTrackName)
+        var parts: [String] = []
+        if !item.lastTrackName.isEmpty { parts.append(item.lastTrackName) }
+        if seconds > 10 { parts.append("看到 " + formatDuration(Int(seconds))) }
+        return parts.joined(separator: " · ")
+    }
+
+    // 继续观看进度比例 0~1，没记录总时长返回 0（不编造进度条）
+    func progressFraction(for item: SavedItem) -> Double {
+        let key = item.id + "|" + item.lastTrackName
+        guard let pos = resumePositions[key], let dur = resumeDurations[key], dur > 0 else { return 0 }
+        return min(1, max(0, pos / dur))
     }
 
     func clearHistory() {

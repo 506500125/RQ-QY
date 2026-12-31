@@ -2,29 +2,33 @@ import SwiftUI
 
 struct RootView: View {
     @EnvironmentObject var store: Store
+    @State private var homePath = NavigationPath()
+    @State private var searchPath = NavigationPath()
+    @State private var favPath = NavigationPath()
+    @State private var historyPath = NavigationPath()
 
     var body: some View {
         TabView {
-            NavigationStack {
+            NavigationStack(path: $homePath) {
                 HomeView()
                     .navigationDestination(for: Card.self) { CardDetailView(card: $0) }
                     .navigationDestination(for: ImportedSource.self) { SourceBrowseView(source: $0) }
             }
             .tabItem { Label("首页", systemImage: "house") }
 
-            NavigationStack {
+            NavigationStack(path: $searchPath) {
                 SearchView()
                     .navigationDestination(for: Card.self) { CardDetailView(card: $0) }
             }
             .tabItem { Label("搜索", systemImage: "magnifyingglass") }
 
-            NavigationStack {
+            NavigationStack(path: $favPath) {
                 SavedListView(title: "收藏", items: store.favorites)
                     .navigationDestination(for: Card.self) { CardDetailView(card: $0) }
             }
             .tabItem { Label("收藏", systemImage: "star") }
 
-            NavigationStack {
+            NavigationStack(path: $historyPath) {
                 SavedListView(title: "历史", items: store.history, showClear: true)
                     .navigationDestination(for: Card.self) { CardDetailView(card: $0) }
             }
@@ -55,54 +59,228 @@ struct RootView: View {
     }
 }
 
+// MARK: - 首页：内容优先（舞台 + 继续观看 + 每源一排 + 全部源）
+
 struct HomeView: View {
     @EnvironmentObject var store: Store
+    @State private var stageCard: Card?
+    @State private var rows: [String: [Card]] = [:]
+    @State private var rowErrors: [String: String] = [:]
+    @State private var loadingRows = false
 
     private var usable: [ImportedSource] { store.sources.filter { $0.kind != .unsupported } }
     private var grey: [ImportedSource] { store.sources.filter { $0.kind == .unsupported } }
+    // 首页横排最多拉前 8 个源，避免一打开全源并发把电视拖死；其余在「全部源」里点
+    private var rowSources: [ImportedSource] {
+        Array(usable.filter { $0.kind == .cms || $0.kind == .xptvJS }.prefix(8))
+    }
 
     var body: some View {
-        List {
-            if store.sources.isEmpty {
-                VStack(spacing: 12) {
-                    Image(systemName: "film.stack").font(.largeTitle).foregroundColor(.secondary)
-                    Text("还没有源").font(.headline)
-                    Text("去「设置」里导入你的订阅或仓库地址，\n软件本身不带任何源。")
-                        .foregroundColor(.secondary).multilineTextAlignment(.center)
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 28) {
+                if store.sources.isEmpty {
+                    emptyHome
+                } else {
+                    stage
+                    if !store.history.isEmpty {
+                        CardRow(title: "继续观看",
+                                cards: Array(store.history.prefix(12)).map { $0.asCard },
+                                progressText: { card in
+                                    guard let item = store.history.first(where: { $0.id == card.id })
+                                    else { return "" }
+                                    return store.progressText(for: item)
+                                },
+                                progressFraction: { card in
+                                    guard let item = store.history.first(where: { $0.id == card.id })
+                                    else { return 0 }
+                                    return store.progressFraction(for: item)
+                                },
+                                onFocusCard: { stageCard = $0 })
+                    }
+                    ForEach(rowSources) { source in
+                        if let cards = rows[source.id], !cards.isEmpty {
+                            CardRow(title: source.name, cards: cards,
+                                    onFocusCard: { stageCard = $0 })
+                        } else if loadingRows {
+                            rowPlaceholder(title: source.name, text: "加载中…")
+                        } else if let err = rowErrors[source.id] {
+                            rowPlaceholder(title: source.name, text: err)
+                        }
+                    }
+                    allSources
                 }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 40)
             }
-            ForEach(usable) { source in
-                NavigationLink(value: source) {
-                    HStack {
-                        Image(systemName: icon(for: source.kind))
-                        VStack(alignment: .leading) {
-                            Text(source.name)
-                            if !source.group.isEmpty {
-                                Text(source.group).font(.caption).foregroundColor(.secondary)
+            .padding(.vertical)
+        }
+        .navigationTitle("奇影")
+        .task(id: rowSources.map { $0.id }.joined(separator: ",")) {
+            await loadRows()
+        }
+        .onAppear {
+            if stageCard == nil {
+                stageCard = store.history.first?.asCard
+            }
+        }
+    }
+
+    private var emptyHome: some View {
+        VStack(spacing: 14) {
+            Image(systemName: "film.stack").font(.largeTitle).foregroundColor(.secondary)
+            Text("还没有源").font(.headline)
+            Text("去「设置」里导入你的订阅或仓库地址，\n电视上可以用手机扫码导入，不用打长地址。\n软件本身不带任何源。")
+                .foregroundColor(.secondary).multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 60)
+    }
+
+    // 舞台：上半屏随焦点换背景大图 + 片名
+    @ViewBuilder
+    private var stage: some View {
+        if let card = stageCard {
+            ZStack(alignment: .bottomLeading) {
+                CachedImage(urlString: card.pic)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: stageHeight)
+                    .clipped()
+                    .blur(radius: 2)
+                LinearGradient(colors: [.clear, .black.opacity(0.85)],
+                               startPoint: .center, endPoint: .bottom)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(card.title)
+                        .font(.title2).bold().foregroundColor(.white).lineLimit(2)
+                    HStack(spacing: 10) {
+                        if !card.sourceName.isEmpty {
+                            Text(card.sourceName)
+                        }
+                        if !card.remarks.isEmpty {
+                            Text(card.remarks).lineLimit(1)
+                        }
+                        if !card.duration.isEmpty {
+                            Text(card.duration)
+                        }
+                    }
+                    .font(.subheadline).foregroundColor(.white.opacity(0.8))
+                }
+                .padding()
+            }
+            .frame(height: stageHeight)
+            .clipShape(RoundedRectangle(cornerRadius: 16))
+            .padding(.horizontal)
+            .animation(.easeInOut(duration: 0.25), value: card.id)
+        }
+    }
+
+    private var stageHeight: CGFloat {
+        #if os(tvOS)
+        360
+        #else
+        220
+        #endif
+    }
+
+    private func rowPlaceholder(title: String, text: String) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(title).font(.headline).padding(.horizontal)
+            HStack(spacing: 10) {
+                if text == "加载中…" { ProgressView() }
+                Text(text).foregroundColor(.secondary).font(.subheadline)
+            }
+            .padding(.horizontal)
+            .frame(height: 60)
+        }
+    }
+
+    private var allSources: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("全部源").font(.headline).padding(.horizontal)
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: 14)], spacing: 14) {
+                ForEach(usable) { source in
+                    NavigationLink(value: source) {
+                        HStack {
+                            Image(systemName: icon(for: source.kind))
+                            VStack(alignment: .leading) {
+                                Text(source.name).lineLimit(1)
+                                if !source.group.isEmpty {
+                                    Text(source.group).font(.caption)
+                                        .foregroundColor(.secondary).lineLimit(1)
+                                }
                             }
+                            Spacer()
+                            Text(kindName(source.kind)).font(.caption).foregroundColor(.secondary)
+                        }
+                        .padding()
+                        .background(Color.white.opacity(0.06))
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal)
+            if !grey.isEmpty {
+                Text("苹果跑不了的源（标灰）").font(.subheadline)
+                    .foregroundColor(.secondary).padding(.horizontal)
+                ForEach(grey) { source in
+                    HStack {
+                        Image(systemName: "nosign").foregroundColor(.secondary)
+                        VStack(alignment: .leading) {
+                            Text(source.name).foregroundColor(.secondary)
+                            Text(source.unsupportedReason).font(.caption).foregroundColor(.secondary)
                         }
                         Spacer()
-                        Text(kindName(source.kind)).font(.caption).foregroundColor(.secondary)
                     }
-                }
-            }
-            if !grey.isEmpty {
-                Section("苹果跑不了的源（标灰）") {
-                    ForEach(grey) { source in
-                        HStack {
-                            Image(systemName: "nosign").foregroundColor(.secondary)
-                            VStack(alignment: .leading) {
-                                Text(source.name).foregroundColor(.secondary)
-                                Text(source.unsupportedReason).font(.caption).foregroundColor(.secondary)
-                            }
-                        }
-                    }
+                    .padding(.horizontal)
                 }
             }
         }
-        .navigationTitle("奇影")
+    }
+
+    private func loadRows() async {
+        let targets = rowSources.filter { rows[$0.id] == nil }
+        guard !targets.isEmpty else { return }
+        loadingRows = true
+        defer { loadingRows = false }
+        await withTaskGroup(of: (String, [Card], String).self) { group in
+            for source in targets {
+                group.addTask {
+                    do {
+                        let tabs: [SourceTab]
+                        switch source.kind {
+                        case .cms:
+                            tabs = try await CMSClient(source: source).tabs()
+                        case .xptvJS:
+                            tabs = try await XPTVEngine.shared.tabs(for: source)
+                        default:
+                            return (source.id, [], "")
+                        }
+                        guard let first = tabs.first else {
+                            return (source.id, [], "没返回分类，点下面源名进去看")
+                        }
+                        let cards: [Card]
+                        switch source.kind {
+                        case .cms:
+                            cards = try await CMSClient(source: source).cards(tab: first, page: 1)
+                        case .xptvJS:
+                            cards = try await XPTVEngine.shared.cards(source: source, tab: first, page: 1)
+                        default:
+                            cards = []
+                        }
+                        return (source.id, Array(cards.prefix(15)),
+                                cards.isEmpty ? "暂时没内容，点下面源名进去看" : "")
+                    } catch {
+                        return (source.id, [], "加载失败：\(Net.friendlyError(error))")
+                    }
+                }
+            }
+            for await (id, cards, err) in group {
+                if !cards.isEmpty {
+                    rows[id] = cards
+                    if stageCard == nil { stageCard = cards.first }
+                } else if !err.isEmpty {
+                    rowErrors[id] = err
+                }
+            }
+        }
     }
 
     private func icon(for kind: SourceKind) -> String {
@@ -156,7 +334,7 @@ struct SearchView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                CardGrid(cards: results)
+                CardGrid(cards: results, autoFocusFirst: true)
             }
         }
         .navigationTitle("搜索")
@@ -216,7 +394,7 @@ struct SavedListView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                CardGrid(cards: items.map { $0.asCard })
+                CardGrid(cards: items.map { $0.asCard }, autoFocusFirst: true)
             }
         }
         .navigationTitle(title)
@@ -234,20 +412,62 @@ struct SettingsView: View {
     @State private var importName = ""
     @State private var busy = false
     @State private var message = ""
+    @State private var lastDetails: [ImportDetail] = []
+    @StateObject private var importServer = LocalImportServer()
 
     var body: some View {
         List {
-            Section("导入源 / 仓库") {
+            Section("手机扫码导入（电视不用打字）") {
+                if importServer.running {
+                    HStack(alignment: .center, spacing: 20) {
+                        QRCodeView(urlString: importServer.urlString)
+                            .frame(width: 180, height: 180)
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("手机连家里 Wi-Fi，扫码打开网页，粘贴订阅地址提交，电视自动导入。")
+                            Text(importServer.urlString.isEmpty
+                                 ? "没取到局域网地址，请确认电视连着家里 Wi-Fi"
+                                 : importServer.urlString)
+                                .font(.footnote).foregroundColor(.secondary)
+                        }
+                    }
+                    Button("关闭扫码导入") { importServer.stop() }
+                } else {
+                    Button("打开扫码导入") { startServer() }
+                    Text("只在家里局域网开一个临时网页，关掉就没了。")
+                        .font(.footnote).foregroundColor(.secondary)
+                }
+            }
+
+            Section("手动导入源 / 仓库") {
                 TextField("名称（可不填）", text: $importName)
                 TextField("粘贴地址：订阅 / 多仓 / TVBox配置 / CMS接口 / 直播m3u", text: $importText)
                     .autocorrectionDisabled()
-                Button(busy ? "导入中…" : "导入") { Task { await doImport() } }
-                    .disabled(importText.isEmpty || busy)
+                Button(busy ? "导入中…" : "导入") {
+                    Task { await doImport(text: importText, name: importName) }
+                }
+                .disabled(importText.isEmpty || busy)
                 if !message.isEmpty {
                     Text(message).font(.footnote).foregroundColor(.secondary)
                 }
                 Text("软件是空壳，不内置任何源；地址只存在你自己设备上。")
                     .font(.footnote).foregroundColor(.secondary)
+            }
+
+            if !lastDetails.isEmpty {
+                Section("上次导入明细（\(lastDetails.filter { $0.ok }.count) 成功 / \(lastDetails.filter { !$0.ok }.count) 失败）") {
+                    ForEach(lastDetails) { detail in
+                        HStack(alignment: .top, spacing: 10) {
+                            Image(systemName: detail.ok ? "checkmark.circle.fill" : "xmark.circle.fill")
+                                .foregroundColor(detail.ok ? .green : .red)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("\(detail.name) · \(detail.kindName)")
+                                if !detail.reason.isEmpty {
+                                    Text(detail.reason).font(.caption).foregroundColor(.secondary)
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
             if !store.warehouses.isEmpty {
@@ -292,6 +512,7 @@ struct SettingsView: View {
             .foregroundColor(.secondary)
         }
         .navigationTitle("设置")
+        .onDisappear { importServer.stop() }
     }
 
     private static func dateText(_ date: Date) -> String {
@@ -300,14 +521,23 @@ struct SettingsView: View {
         return f.string(from: date)
     }
 
-    private func doImport() async {
+    private func startServer() {
+        importServer.onImport = { name, url in
+            Task { @MainActor in
+                await doImport(text: url, name: name)
+            }
+        }
+        importServer.start()
+    }
+
+    private func doImport(text: String, name: String) async {
         busy = true
         defer { busy = false }
         do {
-            let result = try await Importer.importURL(importText, group: importName)
+            let result = try await Importer.importURL(text, group: name)
             store.addSources(result.sources)
+            lastDetails = result.details
             if !result.warehouses.isEmpty {
-                // 多仓：登记仓库并立即展开拉一遍
                 for w in result.warehouses where !store.warehouses.contains(where: { $0.url == w.url }) {
                     store.warehouses.append(w)
                 }
@@ -318,7 +548,10 @@ struct SettingsView: View {
             importText = ""
             importName = ""
         } catch {
-            message = "导入失败：\(error.localizedDescription)"
+            message = "导入失败：\(Net.friendlyError(error))。检查地址对不对、节点通不通"
+            lastDetails = [ImportDetail(name: name.isEmpty ? "导入地址" : name,
+                                        kindName: "地址", ok: false,
+                                        reason: Net.friendlyError(error))]
         }
     }
 
@@ -326,16 +559,22 @@ struct SettingsView: View {
         busy = true
         defer { busy = false }
         var total = 0
+        var details: [ImportDetail] = []
         for warehouse in store.warehouses {
             if let result = try? await Importer.refreshWarehouse(warehouse) {
                 store.addSources(result.sources)
                 total += result.sources.count
+                details.append(contentsOf: result.details)
                 if let i = store.warehouses.firstIndex(where: { $0.id == warehouse.id }) {
                     store.warehouses[i].lastRefresh = Date()
                 }
+            } else {
+                details.append(ImportDetail(name: warehouse.name, kindName: "仓库",
+                                            ok: false, reason: "仓库地址打不开"))
             }
         }
         store.persistWarehouses()
+        if !details.isEmpty { lastDetails = details }
         message = "仓库刷新完成，源共 \(total) 个（已去重）"
     }
 }
